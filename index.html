@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' 'sha256-gh7NRJ7MEWdYUGMcXx0SUMJY93gUi2UqlztG1amlvwA=' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob:; connect-src 'self' blob: data:; worker-src 'self' blob:; font-src 'self'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>3D Twin</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
+</head>
+<body>
+
+<main id="start" class="screen">
+  <form id="about">
+    <h1>3D Twin</h1>
+    <p class="lead">A few photos in, one full-body 3D person out. Then change the hair, clothes and jewelry.</p>
+    <fieldset class="types">
+      <legend>Body type to start from</legend>
+      <label><input type="radio" name="type" value="0"><span>Feminine</span></label>
+      <label><input type="radio" name="type" value="0.5"><span>In between</span></label>
+      <label><input type="radio" name="type" value="1" checked><span>Masculine</span></label>
+    </fieldset>
+    <div class="pair">
+      <label class="field">Age <input id="age" type="number" inputmode="numeric" min="18" max="90" value="28" required></label>
+      <label class="field">Height in cm <input id="cm" type="number" inputmode="numeric" min="135" max="215" value="170" required></label>
+    </div>
+    <label class="consent"><input type="checkbox" id="consent">
+      <span>These are photos of me, or of an adult who agreed to this.</span></label>
+    <div class="go">
+      <button id="make" type="submit" class="primary" disabled>Make my twin</button>
+      <button id="plain" type="button">Try without photos</button>
+      <button id="open" type="button" hidden>Open my saved twin</button>
+    </div>
+    <p class="note">Your photos stay on this computer. The app works without internet and sends nothing anywhere.
+      <a href="CREDITS.md" target="_blank" rel="noopener">Credits</a></p>
+  </form>
+  <ol class="sheet" aria-label="The photos you will take">
+    <li><svg viewBox="0 0 120 150" aria-hidden="true"><path d="M36 58c0-22 10-34 24-34s24 12 24 34c0 24-11 42-24 42S36 82 36 58Z"/><path d="M33 60c-5-2-6 14 4 17M87 60c5-2 6 14-4 17M46 58h9M65 58h9M60 60v14l-4 2M52 86q8 5 16 0M50 98v12c0 8-24 8-32 22M70 98v12c0 8 24 8 32 22"/></svg><span>Front</span></li>
+    <li><svg viewBox="0 0 120 150" aria-hidden="true"><path d="M42 34c4-8 12-11 20-10 14 1 22 12 21 28-1 10-3 14-4 22-2 14-10 25-21 26-10 1-16-10-18-20-1-6-1-8-3-12l-1-10c0-9 2-17 6-24ZM83 58c6-3 8 12-1 18M43 56h7M58 57h11M50 58l-4 15 5 3M46 86q6 4 13 0M52 99v12c-1 8-16 10-24 20M77 88l2 22c3 9 15 11 20 21"/></svg><span>Left side</span></li>
+    <li><svg viewBox="0 0 120 150" aria-hidden="true"><g transform="matrix(-1 0 0 1 120 0)"><path d="M42 34c4-8 12-11 20-10 14 1 22 12 21 28-1 10-3 14-4 22-2 14-10 25-21 26-10 1-16-10-18-20-1-6-1-8-3-12l-1-10c0-9 2-17 6-24ZM83 58c6-3 8 12-1 18M43 56h7M58 57h11M50 58l-4 15 5 3M46 86q6 4 13 0M52 99v12c-1 8-16 10-24 20M77 88l2 22c3 9 15 11 20 21"/></g></svg><span>Right side</span></li>
+    <li><svg viewBox="0 0 120 150" aria-hidden="true"><path d="M60 12c-6 0-9 5-9 10s3 11 9 11 9-6 9-11-3-10-9-10ZM55 32v5c-12 2-16 5-18 13L25 80M65 32v5c12 2 16 5 18 13l12 30M42 52l4 26-3 30-1 30h9l6-50M78 52l-4 26 3 30 1 30h-9l-6-50"/></svg><span>Whole body</span></li>
+  </ol>
+</main>
+
+<section id="capture" class="screen" hidden aria-labelledby="stepTitle"></section>
+
+<section id="building" class="screen" hidden>
+  <div>
+    <h2>Making your twin</h2>
+    <p id="buildStep" role="status"></p>
+    <progress id="buildBar" max="1" value="0"></progress>
+    <div id="buildError" hidden>
+      <p id="buildErrorText" role="alert"></p>
+      <button id="retake" class="primary">Go back to the photos</button>
+      <button id="skipPhotos">Continue without them</button>
+    </div>
+  </div>
+</section>
+
+<section id="studio" hidden>
+  <div id="stageBox"><canvas id="stage" tabindex="0" aria-label="Your 3D person. Drag to turn, scroll or pinch to zoom, drag with two fingers or the right button to move."></canvas>
+    <div class="views" role="group" aria-label="View">
+      <button id="viewFace">Face</button><button id="viewBody">Full body</button><button id="viewFront">Front</button><button id="viewSide">Side</button><button id="viewBack">Back</button><button id="spin" aria-pressed="false">Turn around</button><button id="compare" aria-pressed="false">Before and after</button>
+    </div>
+  </div>
+  <aside id="panel" aria-label="Change your twin">
+    <div id="tabs" role="tablist"></div>
+    <div id="finder"><input type="search" id="find" placeholder="Search everything" aria-label="Search clothes, hair, jewelry, tattoos and poses" autocomplete="off"><button id="undo" disabled>Undo</button><button id="redo" disabled>Redo</button></div>
+    <div id="pages"></div>
+    <div class="actions">
+      <button id="picture">Take a picture</button>
+      <button id="download">Download 3D model</button>
+      <button id="save" class="primary">Save</button>
+      <button id="remove" hidden>Delete saved</button>
+      <button id="fresh">New person</button>
+    </div>
+  </aside>
+</section>
+
+<p id="toast" role="status" hidden></p>
+<noscript><p>3D Twin needs JavaScript. Turn it on and reload the page.</p></noscript>
+<script type="module" src="app.js"></script>
+</body>
+</html>
