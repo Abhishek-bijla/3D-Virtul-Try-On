@@ -4,6 +4,8 @@ import { shapeFace } from './features.js';
 import { loadRealHead } from './gnm.js';
 import { tiptoe } from './stance.js';
 import { firmJaw } from './jaw.js';
+import { loadBytes, loadJson } from './net.js';
+import { loadRealBody } from './gnmbody.js';
 
 const TYPES = { f32: Float32Array, u32: Uint32Array, u16: Uint16Array, i16: Int16Array, u8: Uint8Array };
 const ASSETS = new URL('assets/', import.meta.url);
@@ -12,18 +14,23 @@ const DM = 0.1; // the source meshes are in decimetres
 
 async function pack(stem) {
   const [info, bytes] = await Promise.all([
-    fetch(new URL(`${stem}.json`, ASSETS)).then((r) => r.json()),
-    fetch(new URL(`${stem}.bin`, ASSETS)).then((r) => r.arrayBuffer()),
+    loadJson(new URL(`${stem}.json`, ASSETS)),
+    loadBytes(new URL(`${stem}.bin`, ASSETS)),
   ]);
+  const wide = new Map();
   const get = (name) => {
     const a = info.arrays[name];
-    return a && new TYPES[a[0]](bytes, a[1], a[2]);
+    if (!a) return a;
+    if (a[0] !== 'q16') return new TYPES[a[0]](bytes, a[1], a[2]);
+    // decimals that are stored with 16 bits (tools/pack_small.py), made full size when a piece is first worn
+    if (!wide.has(name)) wide.set(name, Float32Array.from(new Uint16Array(bytes, a[1], a[2]), (q) => a[3] + q * a[4]));
+    return wide.get(name);
   };
   return { info, get };
 }
 
 export async function loadHumanAssets() {
-  const [real, body, skins, units, ...own] = await Promise.all([loadRealHead(), pack('body'), fetch(new URL('skins.json', ASSETS)).then((r) => r.json()), pack('face_units'), ...ITEM_PACKS.map(pack)]);
+  const [real, figure, body, skins, units, ...own] = await Promise.all([loadRealHead(), loadRealBody(), pack('body'), loadJson(new URL('skins.json', ASSETS)), pack('face_units'), ...ITEM_PACKS.map(pack)]);
   const packs = [units, ...own];
   // Several item packs act as one; a later pack replaces an item of the same id.
   const home = new Map();
@@ -32,7 +39,7 @@ export async function loadHumanAssets() {
     info: { items: [...home.values()].map((h) => h.item) },
     get: (name) => home.get(name.slice(0, name.lastIndexOf('.')))?.p.get(name),
   };
-  return { body, items, skins, units, real };
+  return { body, items, skins, units, real, figure };
 }
 
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
@@ -40,7 +47,7 @@ const V3 = THREE.Vector3;
 
 export const DEFAULT_SHAPE = {
   gender: 0.5, age: 28, height: 0, weight: 0, muscle: 0, african: 1 / 3, asian: 1 / 3, caucasian: 1 / 3,
-  shoulders: 0, chest: 0, bust: 0, waist: 0, belly: 0, hips: 0, seat: 0, arms: 0, thighs: 0, calves: 0, legs: 0, neck: 0, armLength: 0,
+  shoulders: 0, chest: 0, bust: 0, waist: 0, belly: 0, hips: 0, seat: 0, arms: 0, thighs: 0, calves: 0, legs: 0, neck: 0, armLength: 0, build: 0,
 };
 
 // How a heavy body spreads, for the far end of the weight slider.
@@ -158,6 +165,7 @@ export class Human {
     slide('upperlegs-height', s.legs * 0.6);
     slide('lowerlegs-height', s.legs * 0.6);
     slide('neck-scale-horiz', s.neck * 0.7);
+    this.assets.figure?.apply(p, s);
     if (s.armLength) this.stretchArms(p, s.armLength * 0.16); // older saved twins do not have it
     return p;
   }

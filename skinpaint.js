@@ -1,6 +1,7 @@
 // Paints the skin of the whole body: a base for the sex and age, toned to one colour,
 // with the photos of the face laid over it.
 import { ownBrows } from './brows.js';
+import { loadBytes } from './net.js';
 const REGION = { x: 0.6, y: 0.14, w: 0.4, h: 0.74 }; // where the head sits in the skin map, from the top left
 const LOW = { w: 256, h: 474 };
 const MID = 0.5168; // the middle of the face in the skin map, from the top. The face lies on its side there.
@@ -113,7 +114,7 @@ export class SkinPainter {
   async skinMap(key) {
     if (!this.maps.has(key)) this.maps.set(key, (async () => {
       const url = new URL(`assets/${this.assets.skins[key]}`, import.meta.url);
-      const image = await createImageBitmap(await (await fetch(url)).blob(), { colorSpaceConversion: 'none' });
+      const image = await createImageBitmap(new Blob([await loadBytes(url)]), { colorSpaceConversion: 'none' });
       // The colour of this map over the head region, small, for matching.
       const c = document.createElement('canvas'); c.width = LOW.w; c.height = LOW.h;
       const g = c.getContext('2d', { willReadFrequently: true });
@@ -361,7 +362,7 @@ function shrink(m, w, h, r) {
 // skin picture and leaves pores, moles, beard, brows and lips as they are. mask is the picture made by photoMask().
 const SHADE = { lift: 0.45, hue: 0.85 };
 const CALM = 0.85;
-export function evenSkin(canvas, mask, soft = mask?.getContext('2d').getImageData(0, 0, 1, 1).data[1] / 255) {
+export function evenSkin(canvas, mask, soft = mask?.getContext('2d').getImageData(0, 0, 1, 1).data[1] / 255, smile = 0) {
   if (!mask) return canvas;
   const S = canvas.width, X = Math.round(REGION.x * S), Y = Math.round(REGION.y * S), W = Math.min(S - X, Math.round(REGION.w * S)), H = Math.round(REGION.h * S);
   const { w, h } = LOW, N = w * h, g = canvas.getContext('2d', { willReadFrequently: true });
@@ -449,6 +450,8 @@ export function evenSkin(canvas, mask, soft = mask?.getContext('2d').getImageDat
   }
   // the corners of the mouth: a photo shows a black dot there, and the twin has a real fold that is dark by itself
   const corner = new Float32Array(N); for (let k = 0; k < N; k++) corner[k] = Math.min(1, 1.5 * (spot(k, 0.9075, MID - 0.0225, 0.006, 0.0065) + spot(k, 0.9075, MID + 0.0225, 0.006, 0.0065))) * here[k];
+  // A mouth that was smiling in the photo is relaxed on the twin, so the deep folds that the smile made next to it fade too.
+  const fold = new Float32Array(N); if (smile > 0.3) for (let k = 0; k < N; k++) fold[k] = 0.85 * smooth(0.3, 0.75, smile) * Math.min(1, 1.8 * (spot(k, 0.902, MID - 0.039, 0.024, 0.0165) + spot(k, 0.902, MID + 0.039, 0.024, 0.0165))) * (1 - lip[k]) * (1 - Math.min(1, hairy[k])) * here[k];
   const v = [0, 0, 0], r = [0, 0, 0];
   for (let y = 0; y < H; y++) {
     const fy = clamp((y + 0.5) / H * h - 0.5, 0, h - 1.001), j = fy | 0, b = fy - j;
@@ -485,6 +488,8 @@ export function evenSkin(canvas, mask, soft = mask?.getContext('2d').getImageDat
         const L3 = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2], hue = z * smooth(0.02, 0.35, Math.log(R / Math.max(L3, 1e-4)) + d * 0.5) * SHADE.hue;
         if (hue > 0.01) { const deep = Math.min(1, Math.max(0, Math.log(R / Math.max(L3, 1e-4)))); [1 + 0.12 * deep, 1 - 0.05 * deep, 1 - 0.1 * deep].forEach((t, c) => { v[c] += (r[c] * (L3 / R) * t - v[c]) * hue; }); }
       }
+      const crease = (fold[k] * q00 + fold[k + 1] * q10 + fold[k + w] * q01 + fold[k + w + 1] * q11) * m;
+      if (crease > 0.02) { const L4 = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2], to = R * 0.93; if (L4 < to) for (let c = 0; c < 3; c++) v[c] += (r[c] * (to / R) - v[c]) * crease; }
       const cn = (corner[k] * q00 + corner[k + 1] * q10 + corner[k + w] * q01 + corner[k + w + 1] * q11) * m;
       if (cn > 0.02) { const L4 = 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2], to = R * 0.72 * Math.min(1, L4 / (R * 0.72)) ** 0.25; if (L4 < to) for (let c = 0; c < 3; c++) v[c] += (r[c] * (to / R) - v[c]) * cn; }
       // a soft photo shows a beard as a dark smear: single hairs with skin between them bring it back

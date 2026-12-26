@@ -1,5 +1,6 @@
 // Finds the hairstyles that look most like the hair in the photos: the outline of the hair is compared with
 // outlines of every style, drawn beforehand from the front and from both sides (tools/hair_match.mjs).
+import { loadJson } from './net.js';
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 
 // The cells lie in face units. Across: half widths of the face from its middle. Up: face heights from the chin.
@@ -38,7 +39,7 @@ export function unpack(text) {
 
 let table = null;
 export function loadHairTable() {
-  table ??= fetch(new URL('assets/hair_match.json', import.meta.url)).then((r) => { if (!r.ok) throw new Error('The hair outlines could not be loaded.'); return r.json(); })
+  table ??= loadJson(new URL('assets/hair_match.json', import.meta.url))
     .then(({ styles }) => styles.map((s) => ({ ...s, grids: s.g.map(unpack) })));
   table.catch(() => { table = null; });
   return table;

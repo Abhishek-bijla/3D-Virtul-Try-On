@@ -1,7 +1,5 @@
 import { small } from './small.js';
 import * as THREE from 'three';
-import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { clone } from 'three/addons/utils/SkeletonUtils.js';
 import { loadHumanAssets, Human, DEFAULT_SHAPE } from './human.js';
 import * as look from './look.js';
 import { SkinPainter, evenSkin, beardOf } from './skinpaint.js';
@@ -16,18 +14,34 @@ import { CATALOG, categories, catalogMaterial, put, bakedMaterial } from './cata
 import { SHOES, SHOE_GROUPS, addShoes, wearShoes, shoeMaterials, savedShoe } from './shoes.js';
 import { HAIRSTYLES, LOOKS, installHair, wearHair, shadeSkin, restyle, controlsOf, partOf } from './hairstyles.js';
 import { heightToSlider } from './bodyscan.js';
-import { Capture, STEPS } from './capture.js';
 import { suggestions } from './advice.js';
 import { Compare, SIDES } from './compare.js';
 import { sizesGroup, photoSizes } from './measure.js';
 import { wearLashes, cornerTone } from './lashes.js';
 import { FEATURES, PARTS, OUTLINES, underHair } from './features.js';
 import { OUTFITS, History, snapshot, pick, find } from './looks.js';
-import { saveTwin, loadTwin, hasTwin, deleteTwin, loadLooks, saveLooks } from './store.js';
+import { saveTwin, loadTwin, hasTwin, earlierTwins, deleteTwin, everything, putBack, loadLooks, saveLooks } from './store.js';
+import { watch } from './net.js';
+import { track } from './trouble.js';
+import { on as flag, flagsRead } from './flags.js';
+
+track();
 
 const $ = (id) => document.getElementById(id);
 const frame = () => new Promise((ok) => setTimeout(ok, 30));
-const say = (text) => { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(say.t); say.t = setTimeout(() => { t.hidden = true; }, 5000); };
+// One short message at a time. kind: 'good' it worked, 'warn' something to know, 'bad' it failed. undo: what the Undo button in the message does.
+const say = (text, kind = 'info', undo = null) => {
+  const t = $('toast'), b = $('toastUndo'), hide = () => { t.hidden = true; };
+  clearTimeout(say.t);
+  t.dataset.kind = kind;
+  t.setAttribute('role', kind === 'bad' ? 'alert' : 'status');
+  t.hidden = false;
+  $('toastText').textContent = text;
+  b.hidden = !undo;
+  b.onclick = () => { hide(); undo(); };
+  $('toastClose').onclick = hide;
+  say.t = setTimeout(hide, undo ? 10000 : kind === 'bad' || kind === 'warn' ? 8000 : 5000);
+};
 
 const HAIR_COLORS = { Black: '#15100e', 'Dark brown': '#2b1c12', Brown: '#4f3220', Auburn: '#6b2f1c', 'Dark blond': '#8a683f', Blond: '#c39a5f', Gray: '#8d8a86', White: '#dcd8d2' };
 const EYE_COLORS = { 'Dark brown': '#2e1a10', Brown: '#5a3a22', Hazel: '#7b5a2e', Green: '#5b7048', Blue: '#4f7597', Gray: '#7b868c' };
@@ -125,7 +139,7 @@ function tidy() {
   cloth.rebuild();
   // A skirt cannot follow a deep knee bend, so those moves are for trousers.
   if ((DEEP.includes(state.motion) || (state.motion === 'still' && DEEP.includes(state.pose))) && cloth.garments.some((g) => g.skirt || g.item.id === 'c_shorts')) {
-    say('This one needs long trousers. Choose them under Clothes and try again.');
+    say('This one needs long trousers. Choose them under Clothes and try again.', 'warn');
     state.motion = 'idle'; state.pose = 'relaxed'; motion.stop(); if (tab === 'Poses') openTab(tab);
     tidy();
     return;
@@ -252,7 +266,7 @@ async function paintSkin() {
     // The painter reuses one WebGL canvas, and some browsers show an old copy of it. An ordinary canvas is always the newest.
     const copy = el('canvas', { width: canvas.width, height: canvas.height });
     copy.getContext('2d', { willReadFrequently: true }).drawImage(canvas, 0, 0);
-    canvas = scan ? evenSkin(copy, painter.photoMask()) : copy;
+    canvas = scan ? evenSkin(copy, painter.photoMask(), undefined, scan.views?.[0]?.smile) : copy;
     if (canvas.ownBrows && state.brows) { state.brows = null; human.wear('brows', null); } // they are in the picture now, hair by hair
   }
   const old = human.skin.material.map;
@@ -338,7 +352,7 @@ function go(name) {
 }
 
 async function start() {
-  capture.stop();
+  capture?.stop();
   go('start');
   setTimeout(() => ready().then(warmUp).catch(console.error), 300); // the 3D body loads while the form is filled in
   $('open').hidden = !(await hasTwin().catch(() => false));
@@ -360,8 +374,24 @@ function warmUp() {
 
 const about = () => ({ gender: +document.querySelector('[name=type]:checked').value, age: $('age').valueAsNumber, cm: $('cm').valueAsNumber });
 
-$('consent').onchange = () => { $('make').disabled = !$('consent').checked; };
-$('about').onsubmit = (e) => { e.preventDefault(); changing = false; capture.clear(); go('capture'); capture.start(); };
+// Says what is wrong with a number while it is typed. The hint under the field turns into the message, so nothing moves.
+const LIMITS = { age: ['Age', '18 to 90', 'years. The app is for adults'], cm: ['Height', '135 to 215', 'cm'] };
+function checkField(id) {
+  const input = $(id), [name, range, unit] = LIMITS[id], bad = !input.checkValidity(), hint = $(`${id}Hint`);
+  input.setAttribute('aria-invalid', bad);
+  hint.textContent = bad ? `${name} must be ${range} ${unit}.` : `${range} ${unit.split('.')[0]}`;
+  hint.classList.toggle('bad', bad);
+  return !bad;
+}
+function checkForm() {
+  const fine = Object.keys(LIMITS).map(checkField).every(Boolean), agreed = $('consent').checked;
+  $('make').disabled = !fine || !agreed;
+  $('plain').disabled = !fine;
+  $('why').textContent = !fine ? 'Correct the number marked above to go on.' : agreed ? '' : 'Tick the box to use photos.';
+}
+for (const id of [...Object.keys(LIMITS), 'consent']) $(id).addEventListener('input', checkForm);
+checkForm();
+$('about').onsubmit = (e) => { e.preventDefault(); changing = false; takePhotos(0, true); };
 $('plain').onclick = () => { if ($('about').reportValidity()) build({}); };
 $('open').onclick = openSaved;
 
@@ -387,7 +417,18 @@ async function read(kind, work) {
   }
 }
 
-const capture = new Capture($('capture'), {
+// The photo screen loads when it is first opened.
+let capture = null;
+async function takePhotos(step = 0, fresh = false) {
+  try {
+    const { Capture, STEPS } = await import('./capture.js');
+    capture ??= new Capture($('capture'), photoWork);
+    if (fresh) capture.clear();
+    go('capture');
+    capture.start(typeof step === 'string' ? STEPS.findIndex((s) => s.id === step) : step);
+  } catch (e) { changing = false; console.error(e); say('The photo screen could not be loaded. Reload the page and try again.', 'bad'); }
+}
+const photoWork = {
   async check(step, source, live) {
     if (live && !(step === 'body' ? bodyScanner : faceScanner)) { (step === 'body' ? getBody : getFace)().catch(console.error); return { ok: false, text: 'Getting the photo helper ready' }; }
     const r = await (step === 'body' ? read('body', (s) => s.check(bodyPicture(source))) : read('face', (s) => s.check(source, step === 'video' ? 'front' : step)));
@@ -396,23 +437,22 @@ const capture = new Capture($('capture'), {
   sample: (source, careful) => read('face', (s) => s.sample(source, careful)),
   onDone: (photos) => build(photos),
   onCancel: () => (changing ? (changing = false, capture.stop(), enterStudio('face')) : start()),
-});
+};
 
 let photosNow = {};
-$('retake').onclick = () => { go('capture'); capture.start(photosNow.failed === 'body' ? STEPS.findIndex((s) => s.id === 'body') : 0); };
+$('retake').onclick = () => takePhotos(photosNow.failed === 'body' ? 'body' : 0);
 $('skipPhotos').onclick = () => { const { body, ...face } = capture.photos; build(photosNow.failed === 'body' ? face : {}); };
 
 async function build(photos) {
   go('building');
   $('buildError').hidden = true;
   $('buildBar').hidden = $('buildStep').hidden = false;
+  lastBuild = () => build(photos);
   const step = async (text, done) => { $('buildStep').textContent = text; $('buildBar').value = done; await frame(); };
   const notes = [];
   let part = 'app';
   try {
-    await step('Loading the 3D body', 0.05);
-    await (warming ??= ready()); // no warming up once the real one is being made
-    await ready();
+    await loaded('Loading the 3D body', 0.05, 0.15);
     const next = changing ? structuredClone(state) : starting(about());
     if (!changing || photos.front) scan = picture = null;
     if (photos.front) {
@@ -453,19 +493,39 @@ async function build(photos) {
     await step('Putting on skin, hair and clothes', 0.85);
     if (photos.front || !changing) await showPerson(next);
     changing = false;
-    capture.clear();
+    capture?.clear();
     dirty = !!photos.front;
     enterStudio(photos.front ? 'face' : 'body');
-    if (notes.length) say(notes[0]);
+    if (notes.length) say(notes[0], 'warn');
   } catch (e) {
     console.error(e);
     photosNow = { failed: part };
-    $('buildBar').hidden = $('buildStep').hidden = true;
-    $('buildError').hidden = false;
-    $('buildErrorText').textContent = part === 'app' ? 'The 3D person could not be loaded. Close other heavy programs and reload this page.'
-      : `${e.message} ${part === 'body' ? 'Take the body photo again, or continue without it.' : 'Take the face photos again, or continue without them.'}`;
-    $('retake').hidden = $('skipPhotos').hidden = part === 'app';
+    buildFailed(part === 'app' ? e.friendly ?? 'The 3D person could not be made. Close other heavy programs, then try again.'
+      : `${e.message} ${part === 'body' ? 'Take the body photo again, or continue without it.' : 'Take the face photos again, or continue without them.'}`, part === 'app');
   }
+}
+
+let lastBuild = null; // does the last build once more
+function buildFailed(text, app) {
+  $('buildBar').hidden = $('buildStep').hidden = true;
+  $('buildError').hidden = false;
+  $('buildErrorText').textContent = text;
+  $('retake').hidden = $('skipPhotos').hidden = app;
+  $('again').hidden = $('leave').hidden = !app;
+}
+$('again').onclick = () => lastBuild();
+$('leave').onclick = () => { capture?.clear(); start(); };
+
+// Waits for the app's files and shows how much has arrived. The bar moves from a to b.
+async function loaded(text, a, b) {
+  const ALL = 62e6;
+  $('buildStep').textContent = text;
+  const stop = assets ? null : watch((n) => { $('buildStep').textContent = `${text}, ${Math.round(n / 1e6)} MB`; $('buildBar').value = a + (b - a) * Math.min(1, n / ALL); });
+  try {
+    await frame();
+    await (warming ??= Promise.resolve()); // no warming up once the real one is being made
+    await ready();
+  } finally { stop?.(); }
 }
 
 let loading;
@@ -474,7 +534,10 @@ function ready() {
     assets = await loadHumanAssets();
     installHair(assets);
     addShoes(assets);
-    studio = new look.Studio($('stage'));
+    try { studio = new look.Studio($('stage')); } catch (e) {
+      e.friendly = 'This browser cannot draw in 3D now. Turn on hardware acceleration in its settings, or close other tabs and programs, then try again.';
+      throw e;
+    }
     studio.insets({ bottom: 68 }); // room for the view buttons
     studio.onFrame = (dt) => {
       if (!human || !state || $('studio').hidden) return;
@@ -501,6 +564,15 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const group = (title, ...kids) => el('fieldset', {}, el('legend', { textContent: title }), ...kids);
 // Called just before something changes. from: the slider or color field being moved, so that one drag is one step back.
 const change = (from) => { compare?.snap(); dirty = true; if (state) { history.note(state, from); showSteps(); } };
+
+// Puts back what was there when a change went wrong halfway.
+function recover(e) {
+  console.error(e);
+  try { step(true); } catch (e2) { console.error(e2); }
+  say('That could not be put on, so your last look is back.', 'bad');
+}
+// Runs once the browser has drawn, so a tapped button shows at once that it was heard, also when the change itself takes a second.
+const drawn = (fn) => { let done = false; const go = () => { if (!done) { done = true; fn(); } }; requestAnimationFrame(() => setTimeout(go)); setTimeout(go, 80); };
 
 // Heavy changes run at most once per drawn frame.
 let queued = null;
@@ -532,7 +604,11 @@ function picks(options, chosen, onPick) {
     } else if (thumb) { b.className = 'thumb'; b.prepend(small(el('img', { alt: '', loading: 'lazy', width: 96, height: 96 }), thumb === 1 ? `thumbs/${id}.webp` : thumb)); }
     b.dataset.id = id ?? '';
     b.setAttribute('aria-pressed', on(id));
-    b.onclick = () => { change(); onPick(id, b); };
+    b.onclick = () => {
+      if (b.ariaBusy) return;
+      b.ariaBusy = 'true';
+      drawn(() => { try { change(); onPick(id, b); } catch (e) { recover(e); } finally { b.ariaBusy = null; } });
+    };
     box.append(b);
   }
   return box;
@@ -603,6 +679,20 @@ function facePart() {
   draw();
   return box;
 }
+// Earlier versions kept by the browser, and backup files.
+function backups() {
+  const list = el('div', { className: 'picks' });
+  const when = (t) => (t ? new Date(t).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'Saved earlier');
+  earlierTwins().then((all) => { if (all.length) list.replaceChildren(el('p', { textContent: 'Saved before the last one:' }), ...all.map((x) => {
+    const b = el('button', { type: 'button', textContent: when(x.when) });
+    twice(b, 'Tap again to open', () => dirty, () => openTwin('Opening an earlier twin', async () => x.twin, 'This is an earlier version. Press Save to make it the current one.'));
+    return b;
+  })); }).catch(console.error);
+  const open = el('button', { type: 'button', textContent: 'Restore from a file' });
+  twice(open, 'Tap again, this is not saved', () => dirty, askBackup);
+  return group('Backups', el('p', { textContent: 'A backup file holds this person and your saved looks. Use it on another computer, or if this browser is ever cleared.' }),
+    el('div', { className: 'picks' }, el('button', { type: 'button', id: 'keepFile', textContent: 'Back up to a file', onclick: (e) => busy(e.target, 'Making the file', saveBackup) }), open), list);
+}
 let occasion = 'Everyday'; // the part of the ready-made outfits on view
 const PAGES = {
   Looks() {
@@ -613,13 +703,17 @@ const PAGES = {
       for (const l of looks) {
         const b = el('button', { type: 'button', className: 'thumb', onclick: () => { change(); become(l.look); } }, el('img', { src: l.picture, alt: '', width: 96, height: 96 }), l.name);
         const away = el('button', { type: 'button', className: 'away', textContent: 'Delete', ariaLabel: `Delete ${l.name}` });
-        twice(away, 'Tap again', () => true, async () => { await saveLooks((await loadLooks()).filter((x) => x.id !== l.id)); kept(); });
+        twice(away, 'Tap again', () => true, async () => {
+          const was = await loadLooks();
+          await saveLooks(was.filter((x) => x.id !== l.id)); kept();
+          say(`${l.name} was deleted.`, 'good', async () => { const now = await loadLooks(); await saveLooks([...now, l].sort((a, b) => was.findIndex((x) => x.id === a.id) - was.findIndex((x) => x.id === b.id))); kept(); });
+        });
         box.append(el('div', { className: 'kept' }, b, away));
       }
       mine.replaceChildren(group('Your saved looks',
         el('button', { type: 'button', id: 'keepLook', textContent: 'Save this look', onclick: (e) => busy(e.target, 'Saving', async () => {
           const have = await loadLooks();
-          if (have.length >= MOST_LOOKS) { say(`That is ${MOST_LOOKS} looks already. Delete one first.`); return; }
+          if (have.length >= MOST_LOOKS) { say(`That is ${MOST_LOOKS} looks already. Delete one first.`, 'warn'); return; }
           const w = state.wear, main = DESIGNS.get(w.outfit ?? w.dress ?? w.top), hairName = HAIRSTYLES.find((h) => h.id === state.hair)?.name;
           await saveLooks([{ id: Date.now(), name: [main.name, hairName].filter(Boolean).join(', '), picture: littlePicture(), look: snapshot(state, false) }, ...have]);
           await kept();
@@ -628,8 +722,9 @@ const PAGES = {
     };
     const outfits = () => ready.replaceChildren(group('Ready-made outfits', chips([...new Set(OUTFITS.map((o) => o.category))], occasion, (c) => { occasion = c; outfits(); }),
       picks(suited(OUTFITS.filter((o) => o.category === occasion)).map((o) => [o.id, o.name, DESIGNS.get(o.wear[0]).thumb]), null, (id) => { become(wearOutfit(OUTFITS.find((o) => o.id === id))); setView('body'); })));
+    mine.append(group('Your saved looks', el('div', { className: 'picks' }, ...Array.from({ length: 3 }, () => el('div', { className: 'thumb ghost' })))));
     kept(); outfits();
-    return [group('Surprise me', el('p', { textContent: 'Something new at random. Undo brings the last look back.' }), chips(['Everything', 'Clothes', 'Hair', 'Jewelry'], null, surprise)), mine, ready];
+    return [group('Surprise me', el('p', { textContent: 'Something new at random. Undo brings the last look back.' }), chips(['Everything', 'Clothes', 'Hair', 'Jewelry'], null, surprise)), mine, ready, ...(flag('backups') ? [backups()] : [])];
   },
   Body() {
     const original = structuredClone(state.shape), cm = state.cm, known = structuredClone(state.sizes), rows = {};
@@ -645,7 +740,10 @@ const PAGES = {
       rows.cm.firstChild.textContent = `Height ${state.cm} cm`; rows.cm.querySelector('input').setAttribute('aria-valuetext', `Height ${state.cm} cm`);
       soon(() => settle(key));
     };
-    const make = () => [(sizes = sizesGroup({ human, state, el, group, say, onShape: (shape, cm) => { change(); state.shape = shape; state.cm = cm; follow('weight'); } })).node, ...BODY.map(([title, list]) => group(title, ...list.map(([key, name, min = -1, max = 1, step = 0.02]) => {
+    // Builds of real people on top of the sliders: how fat, muscle and bone are spread differs from person to person.
+    const builds = () => group('Real builds', el('p', { textContent: 'How the weight is spread, as in scans of real people. The sliders below stay as they are.' }),
+      picks(Array.from({ length: 13 }, (_, n) => [n, n ? `Build ${n}` : 'Average']), state.shape.build ?? 0, (n, b) => { state.shape.build = n; press(b.parentNode, String(n)); reshape(); sizes.refresh(); settle('build'); }));
+    const make = () => [(sizes = sizesGroup({ human, state, el, group, say, onShape: (shape, cm) => { change(); state.shape = shape; state.cm = cm; follow('weight'); } })).node, builds(), ...BODY.map(([title, list]) => group(title, ...list.map(([key, name, min = -1, max = 1, step = 0.02]) => {
       const isCm = key === 'cm';
       return rows[key] = slider(name, isCm ? state.cm : state.shape[key], min, max, step,
         (v) => { if (isCm) state.cm = v; else state.shape[key] = v; soon(() => { reshape(); sizes.refresh(); }); }, () => soon(() => { reshape(); sizes.refresh(); settle(key); }),
@@ -669,7 +767,7 @@ const PAGES = {
       group('Eyes', picks(Object.entries(GAZES), state.gaze, (id, b) => { state.gaze = id; press(b.parentNode, id); human.life.gaze = id; })),
       group('Glasses', picks([[null, 'None'], ['glasses', 'Glasses', 1]], state.glasses ? 'glasses' : null, (id, b) => { state.glasses = !!id; press(b.parentNode, id); glasses(); tidy(); })),
       group('Another face', el('p', { textContent: 'Take new face photos. The body, clothes and jewelry stay as they are.' }),
-        el('button', { type: 'button', textContent: 'Change the face', onclick: () => { changing = true; capture.clear(); go('capture'); capture.start(); } })),
+        el('button', { type: 'button', textContent: 'Change the face', onclick: () => { changing = true; takePhotos(0, true); } })),
     ];
   },
   Hair() {
@@ -754,7 +852,7 @@ const PAGES = {
     const add = addTattoo = (id) => {
       const have = state.tattoos.find((t) => t.id === id);
       if (have) marked = have; else {
-        if (state.tattoos.length >= 20) { say('That is 20 tattoos already. Remove one first.'); return; }
+        if (state.tattoos.length >= 20) { say('That is 20 tattoos already. Remove one first.', 'warn'); return; }
         const free = ['forearm_out_L', 'upperarm_R', 'forearm_in_R', 'neck_L', 'upperarm_L', 'forearm_out_R', 'hand_R', 'forearm_in_L', 'neck_R', 'hand_L'].find((p) => !state.tattoos.some((t) => t.place === p)) ?? 'forearm_out_L';
         marked = { id, turn: 0, hex: INKS.Black }; put(marked, free); state.tattoos.push(marked); ink();
       }
@@ -780,7 +878,7 @@ const PAGES = {
     };
     moveTattoo = (v) => {
       const t = marked;
-      if (!limb({ ...t, v })) { say('A band goes round an arm, a leg or the neck.'); return; }
+      if (!limb({ ...t, v })) { say('A band goes round an arm, a leg or the neck.', 'warn'); return; }
       change(); t.v = v; t.place = null; ink(); draw();
     };
     draw();
@@ -1039,10 +1137,13 @@ function found() {
     : [el('p', { textContent: `Nothing found for “${text}”. Try another word, such as saree, fade, hoodie or lotus.` })])));
   $('pages').scrollTop = top;
 }
-$('find').oninput = () => { $('pages').scrollTop = 0; soon(found); };
+let typing = 0;
+$('find').oninput = () => { clearTimeout(typing); typing = setTimeout(() => { $('pages').scrollTop = 0; found(); }, 120); };
 
 function openTab(name, focus) {
+  clearTimeout(typing);
   $('find').value = '';
+  const other = tab !== name;
   tab = name;
   for (const b of $('tabs').children) {
     const on = b.textContent === name;
@@ -1050,7 +1151,7 @@ function openTab(name, focus) {
     b.tabIndex = on ? 0 : -1;
     if (on) { $('pages').setAttribute('aria-labelledby', b.id); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); if (focus) b.focus(); }
   }
-  $('pages').replaceChildren(el('div', { className: 'page' }, ...PAGES[name]()));
+  $('pages').replaceChildren(el('div', { className: other ? 'page come' : 'page' }, ...PAGES[name]()));
   $('pages').scrollTop = 0;
 }
 $('tabs').onkeydown = (e) => {
@@ -1116,7 +1217,7 @@ async function busy(button, text, work) {
   button.disabled = true;
   button.textContent = text;
   await frame();
-  try { await work(); } catch (e) { console.error(e); say(e.friendly ?? 'That did not work. Try again.'); } finally { button.disabled = false; button.textContent = label; }
+  try { await work(); } catch (e) { console.error(e); say(e.friendly ?? 'That did not work. Try again.', 'bad'); } finally { button.disabled = false; button.textContent = label; }
 }
 
 $('picture').onclick = (e) => busy(e.target, 'Taking it', async () => {
@@ -1128,6 +1229,7 @@ $('picture').onclick = (e) => busy(e.target, 'Taking it', async () => {
 
 // A copy with ordinary materials, so other programs show the same colors.
 export async function exportModel() {
+  const [{ GLTFExporter }, { clone }] = await Promise.all([import('three/addons/exporters/GLTFExporter.js'), import('three/addons/utils/SkeletonUtils.js')]);
   human.life.hold(studio.camera);
   const copy = clone(human.group);
   const made = new Map();
@@ -1154,27 +1256,52 @@ export async function exportModel() {
 }
 $('download').onclick = (e) => busy(e.target, 'Making the file', async () => give(new Blob([await exportModel()], { type: 'model/gltf-binary' }), '3d-twin.glb'));
 
-$('save').onclick = (e) => busy(e.target, 'Saving', async () => {
+// The person on view with all that is needed to open it again.
+async function whole() {
   // With photos, the finished skin is kept as a picture. The photos themselves are not.
   const skin = state.face && await new Promise((ok) => human.skin.material.map.image.toBlob(ok, 'image/jpeg', 0.95));
   const mask = skin && (picture ? picture.mask : painter.photoMask());
   const photo = mask && await new Promise((ok) => mask.toBlob(ok));
-  try { await saveTwin({ ...structuredClone(state), skin, photoMask: photo }); } catch (err) { err.friendly = 'It could not be saved. Free some disk space and try again.'; throw err; }
+  return { ...structuredClone(state), skin, photoMask: photo };
+}
+$('save').onclick = (e) => busy(e.target, 'Saving', async () => {
+  try { await saveTwin(await whole()); } catch (err) { err.friendly = 'It could not be saved. Free some disk space and try again.'; throw err; }
   dirty = false;
   $('remove').hidden = false;
-  say('Saved on this computer.');
+  say('Saved on this computer.', 'good');
 });
 
-async function openSaved() {
+// Backup files hold the person on view and the saved looks.
+const saveBackup = async () => {
+  const { packBackup } = await import('./backup.js');
+  give(await packBackup({ app: '3d-twin', twin: await whole(), looks: await loadLooks().catch(() => []) }), `3d-twin-${new Date().toISOString().slice(0, 10)}.twin`);
+  say('The backup file is in your downloads. It shows a real person, so keep it somewhere safe.', 'good');
+};
+const KNOWN = { wear: (id) => DESIGNS.has(id), jewel: (id) => id in Jewelry.ITEMS, ink: (id) => TATTOOS.some((t) => t.id === id),
+  hair: (id) => HAIRSTYLES.some((h) => h.id === id), beard: (id) => HAIRSTYLES.some((h) => h.id === id), pose: (id) => id in POSES || id in STAR_POSES, motion: (id) => id in Motion.LIST,
+  light: (id) => id in LIGHTS, wind: (id) => id in WINDS, metal: (id) => id in Jewelry.METALS, gem: (id) => id in Jewelry.GEMS, expression: (id) => id in EXPRESSIONS, gaze: (id) => id in GAZES };
+const openBackup = (file) => openTwin('Opening the backup', async () => {
+  const { readBackup, fitTwin, fitLooks } = await import('./backup.js'), content = await readBackup(file);
+  const twin = fitTwin(content.twin, starting({ gender: 1, age: 28, cm: 170 }), KNOWN, assets.body.get('base').length);
+  const have = await loadLooks().catch(() => []), extra = fitLooks(content.looks, MOST_LOOKS).filter((l) => !have.some((h) => h.id === l.id));
+  if (extra.length) await saveLooks([...have, ...extra].slice(0, MOST_LOOKS));
+  return twin;
+}, 'The backup is open. Press Save to keep it in this browser too.');
+const askBackup = () => { const f = el('input', { type: 'file', onchange: () => f.files[0] && openBackup(f.files[0]) }); f.click(); };
+$('restore').onclick = askBackup;
+function openSaved() { return openTwin('Opening your saved twin', loadTwin); }
+
+async function openTwin(text, load, note) {
+  const back = $('studio').hidden ? start : () => go('studio'); // where to go when it cannot be read
+  let read = false;
+  lastBuild = () => openTwin(text, load, note);
   go('building');
   $('buildError').hidden = true;
   $('buildBar').hidden = $('buildStep').hidden = false;
-  $('buildStep').textContent = 'Opening your saved twin';
-  $('buildBar').value = 0.5;
   try {
-    await (warming ??= ready()); // no warming up once the real one is being made
-    await ready();
-    const { skin, photoMask, ...saved } = await loadTwin();
+    await loaded(text, 0.1, 0.8);
+    const { skin, photoMask, ...saved } = await load();
+    read = true;
     scan = picture = null;
     if (skin) {
       const open = async (blob) => { const b = await createImageBitmap(blob), c = el('canvas', { width: b.width, height: b.height }); c.getContext('2d').drawImage(b, 0, 0); b.close(); return c; };
@@ -1187,12 +1314,14 @@ async function openSaved() {
     }
     if (saved.version < 4) { if (saved.light === 'studio') saved.light = 'portrait'; saved.version = 4; }
     await showPerson(saved);
-    dirty = false;
+    dirty = !!note;
     enterStudio('body');
+    if (note) say(note, 'good');
   } catch (e) {
     console.error(e);
-    await start();
-    say('Your saved twin could not be opened. You can make a new one.');
+    if (e.name === 'LoadError' || !studio) { buildFailed(e.friendly ?? 'The 3D person could not be loaded. Try again.', true); return; }
+    await (read ? start : back)();
+    say(e.friendly ?? 'Your saved twin could not be opened. An earlier one may still open: see Backups under Looks, or use a backup file.', 'bad');
   }
 }
 
@@ -1208,11 +1337,42 @@ function twice(button, question, needed, act) {
   };
 }
 twice($('remove'), 'Tap again to delete', () => true, async () => {
-  try { await deleteTwin(); $('remove').hidden = true; dirty = true; say('The saved twin and the saved looks were deleted.'); } catch { say('It could not be deleted. Try again.'); }
+  try {
+    const all = await everything(), wasDirty = dirty;
+    await deleteTwin();
+    const show = (there) => { $('remove').hidden = !there; dirty = there ? wasDirty : true; if (!$('studio').hidden) redraw(); };
+    show(false);
+    say('The saved twin, its earlier versions and the saved looks were deleted. Backup files in your downloads stay.', 'good', () => putBack(all).then(() => { show(true); say('Everything is back.', 'good'); }).catch((e) => { console.error(e); say('It could not be put back.', 'bad'); }));
+  } catch (e) { console.error(e); say('It could not be deleted. Try again.', 'bad'); }
 });
 twice($('fresh'), 'Tap again, this is not saved', () => dirty, () => { scan = picture = null; dirty = false; start(); });
 addEventListener('beforeunload', (e) => { if (dirty && !$('studio').hidden) e.preventDefault(); });
 
-window.twin = { get human() { return human; }, get state() { return state; }, get studio() { return studio; }, get cloth() { return cloth; }, get soft() { return soft; }, DESIGNS, CLOTHES, become, exportModel }; // lets the tests look inside
+// The graphics card can be taken away for a moment, by sleep, a driver update or another heavy program.
+$('stage').addEventListener('webglcontextlost', () => { $('lost').hidden = false; $('lostText').textContent = 'The graphics card is restarting. Your twin comes back by itself.'; $('reload').hidden = true; lostTimer = setTimeout(() => { $('lostText').textContent = 'The graphics card did not come back. Save, then reload the page.'; $('reload').hidden = false; }, 8000); });
+$('stage').addEventListener('webglcontextrestored', () => { clearTimeout(lostTimer); setTimeout(() => { $('lost').hidden = true; if (human && state) become(snapshot(state)); }, 100); });
+let lostTimer = 0;
+$('reload').onclick = () => location.reload();
+let told = false;
+look.trouble.missing = () => { if (!told) { told = true; say('A picture of the app is missing, so some things may look plain. Start 3D Twin again if this stays.', 'warn'); } };
+
+// Light or dark. boot.js puts the choice on the page before anything is drawn.
+const showTheme = () => { for (const b of document.querySelectorAll('.theme')) b.textContent = document.documentElement.dataset.theme === 'light' ? 'Dark mode' : 'Light mode'; };
+for (const b of document.querySelectorAll('.theme')) b.onclick = () => {
+  const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+  document.documentElement.dataset.theme = next;
+  try { localStorage.setItem('3d-twin-theme', next); } catch { /* the choice then lasts for this visit */ }
+  showTheme();
+};
+showTheme();
+flagsRead.then(() => {
+  $('restore').hidden = !flag('backups');
+  for (const b of document.querySelectorAll('.theme')) b.hidden = !flag('lightMode');
+  if (!flag('lightMode')) document.documentElement.dataset.theme = 'dark';
+  $('stage-badge').hidden = !flag('staging');
+});
+
+window.twin = { get human() { return human; }, get state() { return state; }, get studio() { return studio; }, get cloth() { return cloth; }, get soft() { return soft; }, openBackup, whole, DESIGNS, CLOTHES, become, exportModel }; // lets the tests look inside
 
 start();
+document.documentElement.dataset.ready = 1; // boot.js: the app is running

@@ -1,5 +1,7 @@
 // Real head shapes. The average head and the 170 ways in which heads differ come from GNM Head, a model that Google made
 // from 3D scans of people (Apache 2.0). tools/gnm/ carried them over to the mesh of the body, so everything that is worn still fits.
+import { loadBytes, loadJson } from './net.js';
+
 const TYPES = { f32: Float32Array, u16: Uint16Array, i8: Int8Array };
 const REAL = 10 / 9.6807; // how much larger a real head is than in the units of the base mesh
 const PIVOT = [0, 5.95, 0.2]; // where the head turns on the neck
@@ -7,7 +9,7 @@ const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 
 let loading;
-export const loadRealHead = () => (loading ??= Promise.all(['json', 'bin'].map((e) => fetch(new URL(`assets/gnm_face.${e}`, import.meta.url)).then((r) => { if (!r.ok) throw new Error(`Head shapes: ${r.status}`); return e === 'json' ? r.json() : r.arrayBuffer(); })))
+export const loadRealHead = () => (loading ??= Promise.all([loadJson(new URL('assets/gnm_face.json', import.meta.url)), loadBytes(new URL('assets/gnm_face.bin', import.meta.url))])
   .then(([info, bytes]) => new RealHead(info, bytes)).catch((e) => { loading = null; throw e; }));
 
 export class RealHead {

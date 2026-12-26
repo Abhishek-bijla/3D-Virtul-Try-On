@@ -1,13 +1,14 @@
 // Hairstyle suggestions: reads the shape of the twin's own face and picks styles by rules written by hand.
 import { small } from './small.js';
 import { HAIRSTYLES, recipeOf } from './hairstyles.js';
+import { loadJson } from './net.js';
 
 const clamp = (v, lo = 0, hi = 1) => Math.min(hi, Math.max(lo, v));
 const ramp = (v, a, b) => clamp((v - a) / (b - a));
 
 // ---- the shape of the face ------------------------------------------------------------
 let marks;
-export const landmarks = () => (marks ??= fetch(new URL('assets/face_map.json', import.meta.url)).then((r) => r.json()).then((m) => m.front).catch((e) => { marks = null; throw e; }));
+export const landmarks = () => (marks ??= loadJson(new URL('assets/face_map.json', import.meta.url)).then((m) => m.front).catch((e) => { marks = null; throw e; }));
 
 // For each measure: the usual value beside the width at the cheekbones, and how much people differ.
 const USUAL = { length: [1.12, 0.07], forehead: [0.82, 0.035], jaw: [0.768, 0.04], chin: [0.433, 0.035] };

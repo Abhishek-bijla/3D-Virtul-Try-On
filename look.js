@@ -15,13 +15,21 @@ const cache = new Map();
 let waiting = 0;
 let wake = [];
 
+// The app puts a message here for a picture that never arrives.
+export const trouble = { missing() {} };
 // Loads a picture once and shares it. Paths are the ones in items.json and skins.json.
 export function texture(path, srgb = true) {
   const key = `${path}|${srgb}`;
   if (cache.has(key)) return cache.get(key);
   waiting++;
   const done = () => { if (!--waiting) { wake.forEach((f) => f()); wake = []; } };
-  const t = loader.load(new URL(path, ASSETS).href, done, undefined, () => { console.warn('Missing picture', path); done(); });
+  const url = new URL(path, ASSETS).href;
+  let tries = 0;
+  const again = () => { // a picture that did not arrive is asked for twice more
+    if (++tries > 2) { console.warn('Missing picture', path); cache.delete(key); trouble.missing(path); done(); return; }
+    setTimeout(() => new THREE.ImageLoader().load(url, (image) => { t.image = image; t.needsUpdate = true; done(); }, undefined, again), 700 * tries);
+  };
+  const t = loader.load(url, done, undefined, again);
   if (srgb) t.colorSpace = THREE.SRGBColorSpace;
   t.anisotropy = 8;
   cache.set(key, t);
@@ -200,7 +208,7 @@ const SKIN_HEAD = /* glsl */`
   vec3 skinShadow( float s, float nl ) {
     float self = 1.0 - smoothstep( 0.0, 0.3, nl );
     vec3 soft = mix( vec3( pow( s, 0.66 ), pow( s, 0.86 ), s ), vec3( pow( s, 0.80 ), pow( s, 0.89 ), pow( s, 0.93 ) ), relight );
-    return mix( soft, vec3( 1.0 ), self * vec3( 0.75, 0.45, 0.35 ) );
+    return mix( soft, vec3( 1.0 ), self * mix( vec3( 0.75, 0.45, 0.35 ), vec3( 0.34, 0.29, 0.26 ), relight ) ); // a side lamp that only grazes the neck must not leave orange streaks
   }
 `;
 
@@ -301,6 +309,7 @@ export function skinMaterial(source, { roughness = 0.54 } = {}) {
         normal = normalize( f * vec3( p, 1.0 ) ); }`,
     lights_physical_pars_fragment: (t) => swap(t, DIFFUSE_END, `
       vec3 wrap = mix( vec3( 0.27, 0.15, 0.10 ), mix( vec3( 0.31, 0.23, 0.19 ), vec3( 0.25, 0.20, 0.175 ), skinFine ), relight ); // smooth skin lets more light through
+      wrap += texture2D( aoMap, vAoMapUv ).g * vec3( 0.22, 0.07, 0.035 ); // fingers, eyelids and the wings of the nose are thin, so red light comes through
       vec3 nl = vec3( dot( mix( geometryNormal, smoothNormal, 0.85 ), directLight.direction ), dot( mix( geometryNormal, smoothNormal, 0.5 ), directLight.direction ), dot( geometryNormal, directLight.direction ) );
       vec3 bent = saturate( ( nl + wrap ) / ( 1.0 + wrap ) );
       reflectedLight.directDiffuse += bent * bent * ( 3.0 - 2.0 * bent ) * 0.35 * directLight.color * diffuseBRDF + bent * 0.65 * directLight.color * diffuseBRDF;

@@ -7,6 +7,7 @@
 <title>3D Twin</title>
 <link rel="icon" href="data:,">
 <link rel="stylesheet" href="style.css">
+<script src="boot.js"></script>
 <script type="importmap">{"imports":{"three":"./vendor/three/three.module.js","three/addons/":"./vendor/three/addons/"}}</script>
 </head>
 <body>
@@ -22,8 +23,8 @@
       <label><input type="radio" name="type" value="1" checked><span>Masculine</span></label>
     </fieldset>
     <div class="pair">
-      <label class="field">Age <input id="age" type="number" inputmode="numeric" min="18" max="90" value="28" required></label>
-      <label class="field">Height in cm <input id="cm" type="number" inputmode="numeric" min="135" max="215" value="170" required></label>
+      <label class="field">Age <input id="age" type="number" inputmode="numeric" min="18" max="90" value="28" required aria-describedby="ageHint"><small id="ageHint" aria-live="polite">18 to 90 years</small></label>
+      <label class="field">Height in cm <input id="cm" type="number" inputmode="numeric" min="135" max="215" value="170" required aria-describedby="cmHint"><small id="cmHint" aria-live="polite">135 to 215 cm</small></label>
     </div>
     <label class="consent"><input type="checkbox" id="consent">
       <span>These are photos of me, or of an adult who agreed to this.</span></label>
@@ -31,9 +32,12 @@
       <button id="make" type="submit" class="primary" disabled>Make my twin</button>
       <button id="plain" type="button">Try without photos</button>
       <button id="open" type="button" hidden>Open my saved twin</button>
+      <button id="restore" type="button">Open a backup file</button>
     </div>
+    <p id="why" class="note" aria-live="polite"></p>
     <p class="note">Your photos stay on this computer. The app works without internet and sends nothing anywhere.
       <a href="CREDITS.md" target="_blank" rel="noopener">Credits</a></p>
+    <button type="button" class="theme">Light mode</button>
   </form>
   <ol class="sheet" aria-label="The photos you will take">
     <li><svg viewBox="0 0 120 150" aria-hidden="true"><path d="M36 58c0-22 10-34 24-34s24 12 24 34c0 24-11 42-24 42S36 82 36 58Z"/><path d="M33 60c-5-2-6 14 4 17M87 60c5-2 6 14-4 17M46 58h9M65 58h9M60 60v14l-4 2M52 86q8 5 16 0M50 98v12c0 8-24 8-32 22M70 98v12c0 8 24 8 32 22"/></svg><span>Front</span></li>
@@ -52,6 +56,8 @@
     <progress id="buildBar" max="1" value="0"></progress>
     <div id="buildError" hidden>
       <p id="buildErrorText" role="alert"></p>
+      <button id="again" class="primary" hidden>Try again</button>
+      <button id="leave" hidden>Back to the start</button>
       <button id="retake" class="primary">Go back to the photos</button>
       <button id="skipPhotos">Continue without them</button>
     </div>
@@ -60,6 +66,7 @@
 
 <section id="studio" hidden>
   <div id="stageBox"><canvas id="stage" tabindex="0" aria-label="Your 3D person. Drag to turn, scroll or pinch to zoom, drag with two fingers or the right button to move."></canvas>
+    <div id="lost" role="alert" hidden><p id="lostText"></p><button id="reload" class="primary" hidden>Reload</button></div>
     <div class="views" role="group" aria-label="View">
       <button id="viewFace">Face</button><button id="viewBody">Full body</button><button id="viewFront">Front</button><button id="viewSide">Side</button><button id="viewBack">Back</button><button id="spin" aria-pressed="false">Turn around</button><button id="compare" aria-pressed="false">Before and after</button>
     </div>
@@ -74,11 +81,13 @@
       <button id="save" class="primary">Save</button>
       <button id="remove" hidden>Delete saved</button>
       <button id="fresh">New person</button>
+      <button class="theme">Light mode</button>
     </div>
   </aside>
 </section>
 
-<p id="toast" role="status" hidden></p>
+<div id="toast" role="status" hidden><span id="toastText"></span><button id="toastUndo" hidden>Undo</button><button id="toastClose" aria-label="Close the message">&times;</button></div>
+<p id="stage-badge" hidden>Test copy</p>
 <noscript><p>3D Twin needs JavaScript. Turn it on and reload the page.</p></noscript>
 <script type="module" src="app.js"></script>
 </body>

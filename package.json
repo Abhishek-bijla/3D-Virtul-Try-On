@@ -1,0 +1,14 @@
+{
+  "name": "3d-twin",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "python serve.py",
+    "test": "python3 -m unittest discover tests && node --test tests/backup.test.mjs tests/app.test.mjs",
+    "build": "node tools/build.mjs"
+  },
+  "devDependencies": {
+    "playwright": "1.63.0"
+  }
+}

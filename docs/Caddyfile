@@ -1,0 +1,22 @@
+# Serves dist/ with HTTPS, Brotli and long-lived caching. Put your own domain in the first line, then: caddy run --config docs/Caddyfile
+{$DOMAIN:localhost} {
+	root * {$DIST:dist}
+	@hidden path /_headers *.br *.gz
+	respond @hidden 404
+	header {
+		Content-Security-Policy "frame-ancestors 'none'"
+		Strict-Transport-Security "max-age=31536000"
+		X-Frame-Options DENY
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		Permissions-Policy "camera=(self), microphone=(), geolocation=(), payment=(), usb=()"
+		Cross-Origin-Opener-Policy same-origin
+		Cross-Origin-Resource-Policy same-origin
+		Cache-Control no-cache
+	}
+	@versioned path /v*
+	header @versioned Cache-Control "public, max-age=31536000, immutable"
+	file_server {
+		precompressed br gzip
+	}
+}

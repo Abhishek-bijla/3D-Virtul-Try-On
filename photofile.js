@@ -1,5 +1,6 @@
 // Opens the photo files that phones and cameras make: what the browser knows itself (JPG, PNG, WebP, AVIF, GIF, BMP),
 // HEIC and HEIF through libheif, and camera raw files through the large JPG that they carry inside.
+import { loadBytes } from './net.js';
 
 const TYPES = '.jpg,.jpeg,.jfif,.png,.webp,.avif,.gif,.bmp,.heic,.heif,.hif,.dng,.cr2,.nef,.arw,.rw2,.orf,.raf,.pef,.srw';
 export const PHOTO_TYPES = `image/*,${TYPES}`;
@@ -14,7 +15,7 @@ function loadHeif() {
     s.onload = ok; s.onerror = () => no(new Error('The HEIC reader could not be loaded.'));
     document.head.append(s);
   }).then(async () => {
-    const wasmBinary = await (await fetch(new URL('vendor/libheif/libheif.wasm', import.meta.url))).arrayBuffer();
+    const wasmBinary = await loadBytes(new URL('vendor/libheif/libheif.wasm', import.meta.url));
     return new Promise((ok, no) => { const lib = window.libheif({ wasmBinary, onAbort: no, onRuntimeInitialized: () => setTimeout(() => ok(lib)) }); if (lib?.then) lib.then(ok, no); });
   });
   heif.catch(() => { heif = null; });

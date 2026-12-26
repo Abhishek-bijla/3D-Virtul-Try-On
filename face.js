@@ -4,10 +4,13 @@ import { FaceLandmarker, ImageSegmenter } from './vendor/mediapipe/vision_bundle
 
 import { matchHair, loadHairTable } from './hairmatch.js';
 import { loadRealHead } from './gnm.js';
+import { createFaceReader } from './facereader.js';
+import { loadJson } from './net.js';
 
 const MP = new URL('vendor/mediapipe/', import.meta.url).href;
 const LANDMARKS = 468;
 const DEG = 180 / Math.PI;
+const HEAD_WIDE = 3.6; // decimetres of the model shown in the square the face reader looks at
 const FACE_GROUPS = new Set(['cheek', 'chin', 'eyes', 'forehead', 'mouth', 'nose', 'eyebrows', 'head']);
 const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a)); return t * t * (3 - 2 * t); };
@@ -29,7 +32,7 @@ export async function createFaceScanner() {
       baseOptions: { modelAssetPath: `${MP}selfie_multiclass_256x256.tflite` },
       runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
     }),
-    fetch(new URL('assets/face_map.json', import.meta.url)).then((r) => r.json()),
+    loadJson(new URL('assets/face_map.json', import.meta.url)),
     loadRealHead().catch((e) => (console.warn('Real head shapes', e), null)),
   ]);
   return Object.assign(new FaceScanner(landmarker, segmenter, map), { real });
@@ -103,7 +106,7 @@ const LIDS = new Set([33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 1
 class FaceScanner {
   constructor(landmarker, segmenter, map) { Object.assign(this, { landmarker, segmenter, map }); }
 
-  close() { this.landmarker.close(); this.segmenter.close(); }
+  close() { this.landmarker.close(); this.segmenter.close(); this.reader?.close(); this.reader = null; }
 
   // Yaw is positive when the person's own left side faces the camera.
   detect(source, limit = 1280) {
@@ -158,6 +161,15 @@ class FaceScanner {
       count++;
     }
     d.points = sum.map((p) => p.map((v) => v / count));
+  }
+
+  // The second reader knows the whole head. Without it the face is still made, a little less exact.
+  async readMore(photo, d) {
+    if (this.none) return;
+    try {
+      this.reader ||= await createFaceReader();
+      d.more = await this.reader.read(photo, d.W, d.H, d.box);
+    } catch (e) { console.warn('Face reader', e); this.none = true; }
   }
 
   // Quick advice while the camera is running. side is "front", "left" or "right".
@@ -257,6 +269,7 @@ class FaceScanner {
         continue;
       }
       this.steady(photos[side], d);
+      await this.readMore(photos[side], d);
       if (d.faces > 1) warnings.push(`There is more than one face in the ${side} photo. The largest one was used.`);
       if (side === 'front' && Math.abs(d.yaw) > 20) warnings.push('The front photo is turned to one side.');
       if (side !== 'front' && Math.abs(d.yaw) < 12) warnings.push(`The ${side} photo looks almost straight ahead, so it adds little depth.`);
@@ -273,6 +286,7 @@ class FaceScanner {
       if (!d.faces || Math.abs(d.yaw - front.yaw) > 14) warnings.push('The close-up does not show the face from the front, so it was not used.');
       else if (d.box.size > front.seen * 1.1 || d.box.size > 900) {
         this.steady(photos.close, d);
+        await this.readMore(photos.close, d);
         const v = this.prepare(photos.close, d, 'close', 2304);
         if (this.glasses(v)) warnings.push('The close-up shows glasses, so it was not used.'); else views.push(v);
       }
@@ -285,6 +299,7 @@ class FaceScanner {
       const d = this.detect(extra);
       if (!d.faces || Math.abs(d.yaw) > 65) continue;
       this.steady(extra, d);
+      await this.readMore(extra, d);
       views.push(this.prepare(extra, d, 'extra'));
     }
     const l = views.find((v) => v.side === 'left'), r = views.find((v) => v.side === 'right');
@@ -322,7 +337,7 @@ class FaceScanner {
     layer.tone = tone;
     layer.soft = clamp(1.3 - (near ?? views[0]).seen / 1100, 0.3, 1); // how much fine detail the photo leaves out
     onProgress(1, 'Done');
-    if (views[0].jaw > 0.03 || views[0].blend.mouthSmileLeft > 0.5) this.expression(human, fit.base, fit.face, { smile: -0.3 * clamp(views[0].smile), jaw: 0 }); // a wide smile relaxes a little
+    if (views[0].jaw > 0.03 || views[0].blend.mouthSmileLeft > 0.5) this.expression(human, fit.base, fit.face, { smile: -(this.relax ?? 0.6) * clamp(views[0].smile), jaw: 0 }); // a wide smile relaxes to a friendly closed mouth
     this.closeMouth(human, fit.base, fit.face, views[0]); // the picture was laid on first, so the lips keep their place in it
     const male = human.shape.gender > 0.5;
     let hair = this.hairShape(views[0], male);
@@ -357,8 +372,9 @@ class FaceScanner {
       obs[i * 3 + 1] = -(d.points[i][1] - H / 2) / long;
       obs[i * 3 + 2] = d.points[i][2] / long;
     }
+    const more = d.more && { points: d.more.points.map(([px, py, sd]) => [(px - W / 2) / long, -(py - H / 2) / long, 0, sd / d.more.size]) };
     return {
-      side, yaw: d.yaw, blend: d.blend, obs, image, mask: { w: mw, h: mh, cls },
+      side, more, yaw: d.yaw, blend: d.blend, obs, image, mask: { w: mw, h: mh, cls },
       toImage: (u, v) => [((u * long + W / 2) - x) / w, ((-v * long + H / 2) - y) / h], // 0..1 from the top left
       points: d.points.map((p) => [(p[0] - x) / w * image.width, (p[1] - y) / h * image.height]),
       seen: d.box.size,
@@ -480,7 +496,7 @@ class FaceScanner {
     const mid = [0, 0, 0]; // the fit works around the middle of the face
     for (const m of this.map.front) for (let k = 0; k < 3; k++) mid[k] += (m[3] * base[m[0] * 3 + k] + m[4] * base[m[1] * 3 + k] + m[5] * base[m[2] * 3 + k]) / LANDMARKS;
     mid[0] = 0;
-    const V = views.map((v) => this.anchors(v, base, axes, mid, human));
+    const V = views.map((v) => this.anchors(v, base, axes, mid, human, true));
     const nV = V.length;
     const frontOnly = nV === 1;
 
@@ -511,10 +527,10 @@ class FaceScanner {
           x += v.smile * v.S[i * 3] + v.jaw * v.J[i * 3]; y += v.smile * v.S[i * 3 + 1] + v.jaw * v.J[i * 3 + 1]; z += v.smile * v.S[i * 3 + 2] + v.jaw * v.J[i * 3 + 2];
           X[i * 3] = x; X[i * 3 + 1] = y; X[i * 3 + 2] = z;
           const cz = R[6] * x + R[7] * y + R[8] * z + t[2];
-          meanZ += cz; zw++;
+          if (i < v.seen) { meanZ += cz; zw++; } // only these have a depth to compare with
         }
         meanZ /= zw; const D = -meanZ;
-        let zo = 0; for (let i = 0; i < v.n; i++) zo += v.zObs[i]; zo /= v.n;
+        let zo = 0; for (let i = 0; i < v.seen; i++) zo += v.zObs[i]; zo /= v.seen;
         const rowTo = (w, r) => {
           for (const a of touched) { const ja = J[a] * w; if (!ja) continue; b[a] += ja * r; const row = a * N; for (const c of touched) if (c <= a) A[row + c] += ja * J[c]; }
         };
@@ -555,7 +571,7 @@ class FaceScanner {
           }
         }
         const pin = (a, value, want, sd) => { A[a * N + a] += 1 / (sd * sd); b[a] += (want - value) / (sd * sd); };
-        pin(o + 6, v.smile, v.smile0, 0.12); pin(o + 7, v.jaw, v.jaw0, 0.05);
+        pin(o + 6, v.smile, v.smile0, 0.12); pin(o + 7, v.jaw, v.jaw0, this.jawPin ?? 0.015);
         // The outline of the face against the background, which the landmarks know little about.
         if (it < 3) return;
         for (const q of this.outline(v, views[vi], head, f)) {
@@ -609,10 +625,10 @@ class FaceScanner {
     let next = LANDMARKS;
     V.forEach((v, vi) => {
       const { R, t, X } = v;
-      let D = 0; for (let i = 0; i < v.n; i++) D -= R[6] * X[i * 3] + R[7] * X[i * 3 + 1] + R[8] * X[i * 3 + 2] + t[2]; D /= v.n;
-      let zo = 0; for (let i = 0; i < v.n; i++) zo += v.zObs[i]; zo /= v.n;
+      let D = 0; for (let i = 0; i < v.seen; i++) D -= R[6] * X[i * 3] + R[7] * X[i * 3 + 1] + R[8] * X[i * 3 + 2] + t[2]; D /= v.seen;
+      let zo = 0; for (let i = 0; i < v.seen; i++) zo += v.zObs[i]; zo /= v.seen;
       for (let i = 0; i < v.n; i++) {
-        const x = X[i * 3], y = X[i * 3 + 1], z = X[i * 3 + 2], id = v.id[i];
+        const x = X[i * 3], y = X[i * 3 + 1], z = X[i * 3 + 2], id = v.id[i]; if (id >= LANDMARKS) break;
         const cx = R[0] * x + R[1] * y + R[2] * z + t[0], cy = R[3] * x + R[4] * y + R[5] * z + t[1], d = -(R[6] * x + R[7] * y + R[8] * z + t[2]);
         const s = D / f, u = f * cx / d, w = f * cy / d;
         const put = (jx, jy, jz, r, W) => {
@@ -661,7 +677,7 @@ class FaceScanner {
       if (z > -0.9) face[i * 3 + 2] += 0.045 * Math.exp(-((x / 0.5) ** 2) - (y > 0 ? (y / 0.55) ** 2 : (y / 0.28) ** 2)) * smooth(-0.9, -0.3, z);
     }
     this.seatEyes(human, base, face);
-    V.forEach((v, i) => { views[i].camera = { R: v.R, t: v.t.slice(), f, mid }; views[i].smile = v.smile; views[i].jaw = v.jaw; views[i].spots = { id: v.id, mix: v.mix, w: v.w }; });
+    V.forEach((v, i) => { views[i].camera = { R: v.R, t: v.t.slice(), f, mid }; views[i].smile = v.smile; views[i].jaw = v.jaw; views[i].spots = v.spots; });
     return { face, base, plain, error, coef };
   }
 
@@ -778,7 +794,7 @@ class FaceScanner {
   }
 
   // The points of the base mesh that this view's landmarks sit on, for the angle of the view.
-  anchors(view, base, axes, mid, human) {
+  anchors(view, base, axes, mid, human, all = false) {
     const { yaw: bins, views: rows, pair, front, depth } = this.map;
     const a = Math.min(Math.abs(view.yaw), bins[bins.length - 1]), flip = view.yaw < 0;
     let hi = bins.findIndex((b) => b >= a); if (hi < 1) hi = 1;
@@ -798,6 +814,16 @@ class FaceScanner {
       const sd = parts.reduce((s, [m, u]) => s + m[6] * u, 0) / 100;
       id.push(i); mix.push(parts); w.push(1 / (sd * sd + 0.012 * 0.012));
     }
+    // The points of the face reader sit on known places of the skin, whichever way the head is turned.
+    const seen = id.length, more = all ? view.more : null, lip = [];
+    if (more) {
+      const own = this.own ?? 0.4, lips = front[14][0]; for (let i = 0; i < seen; i++) w[i] *= own;
+      more.points.forEach((p, n) => {
+        const m = this.reader.map.points[n].slice(1), y = base[m[0] * 3 + 1], z = base[m[0] * 3 + 2]; if (y < 6.35 || m[6] >= 0 || Math.hypot(base[m[0] * 3] / 0.5, (y - base[lips * 3 + 1]) / (this.lipsToo ?? 0.3)) < 1) return; // the neck moves on its own, and the mouth is read better by the other marks
+        const sd = p[3] * HEAD_WIDE + 0.012 + 0.05 * smooth(0.4, -0.4, z);
+        lip[id.length] = m[6]; id.push(LANDMARKS + n); mix.push([[m, 1]]); w.push((this.extra ?? 1) / (sd * sd));
+      });
+    }
     const at = (src, i, c, centre) => { let s = 0; for (const [m, u] of mix[i]) s += u * (m[3] * src[m[0] * 3 + c] + m[4] * src[m[1] * 3 + c] + m[5] * src[m[2] * 3 + c]); return s - (centre ? mid[c] : 0); };
     const take = (src, centre) => { const o = new Float64Array(id.length * 3); for (let i = 0; i < id.length; i++) for (let c = 0; c < 3; c++) o[i * 3 + c] = at(src, i, c, centre); return o; };
     const smileD = this.smileD ||= (() => { const d = new Float32Array(base.length); human.add(d, 'units/caucasian/mouth-corner-puller', 1); return d; })();
@@ -807,18 +833,19 @@ class FaceScanner {
     const upper = new Set([191, 80, 81, 82, 13, 312, 311, 310, 415, 185, 40, 39, 37, 0, 267, 269, 270, 409]);
     const Jw = new Float64Array(n * 3);
     for (let i = 0; i < n; i++) {
-      const m = lower.has(id[i]) ? 1 : upper.has(id[i]) ? 0 : smooth(lipY + 0.05, lipY - 0.25, P[i * 3 + 1]);
+      const m = lower.has(id[i]) || lip[i] === 1 ? 1 : upper.has(id[i]) || lip[i] === 0 ? 0 : smooth(lipY + 0.05, lipY - 0.25, P[i * 3 + 1]);
       Jw[i * 3 + 1] = -m * (P[i * 3 + 2] + 0.75); Jw[i * 3 + 2] = m * (P[i * 3 + 1] - hinge);
     }
     const u = new Float64Array(n * 2), zObs = new Float64Array(n), zBias = new Float64Array(n), zUse = new Uint8Array(n);
     for (let i = 0; i < n; i++) {
+      if (i >= seen) { const p = more.points[id[i] - LANDMARKS]; u[i * 2] = p[0]; u[i * 2 + 1] = p[1]; continue; } // no depth from these
       const j = id[i] * 3; u[i * 2] = view.obs[j]; u[i * 2 + 1] = view.obs[j + 1]; zObs[i] = view.obs[j + 2];
       zBias[i] = depth.bias[id[i]] || 0; zUse[i] = depth.bias[id[i]] !== null ? 1 : 0;
     }
     const B = axes.map((x) => take(x.d));
-    const Bm = B.map((x) => { const m = [0, 0, 0]; for (let i = 0; i < x.length; i++) m[i % 3] += x[i] / n; return m; });
+    const Bm = B.map((x) => { const m = [0, 0, 0]; for (let i = 0; i < seen * 3; i++) m[i % 3] += x[i] / seen; return m; });
     const smile0 = ((view.blend.mouthSmileLeft || 0) + (view.blend.mouthSmileRight || 0)) / 2 * 0.8, jaw0 = (view.blend.jawOpen || 0) * 0.35;
-    return { id, mix, n, P, B, Bm, S: take(smileD), J: Jw, u, zObs, zBias, zUse, w: w.map((x) => x), X: new Float64Array(n * 3), front: Math.abs(view.yaw) < 20, smile: smile0, smile0, jaw: jaw0, jaw0 };
+    return { spots: { id: id.slice(0, seen), mix: mix.slice(0, seen), w: w.slice(0, seen) }, id, mix, n, seen, P, B, Bm, S: take(smileD), J: Jw, u, zObs, zBias, zUse, w: w.map((x) => x), X: new Float64Array(n * 3), front: Math.abs(view.yaw) < 20, smile: smile0, smile0, jaw: jaw0, jaw0 };
   }
 
   // The matching point on the other half of the face.
@@ -839,7 +866,7 @@ class FaceScanner {
   }
 
   expression(human, base, face, { smile, jaw }) {
-    smile = clamp(smile, -0.3, 1.2); jaw = clamp(jaw, 0, 0.4);
+    smile = clamp(smile, -0.7, 1.2); jaw = clamp(jaw, 0, 0.4);
     if (jaw < 0.012) jaw = 0;
     const line = this.lipLine(human), P = human.base, S = this.smileD, sides = this.lipSides(human);
     let lipY = 0; { const m = this.map.front[14]; for (let k = 0; k < 3; k++) lipY += m[3 + k] * base[m[k] * 3 + 1]; }

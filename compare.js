@@ -4,13 +4,14 @@ import { landmarks } from './advice.js';
 
 export const SIDES = { front: 0, side: Math.PI / 2, back: Math.PI };
 const VIEWS = ['face', 'body'], TOP = 60; // room for the bar, in pixels
+const ANGLES = VIEWS.flatMap((view) => Object.keys(SIDES).map((side) => [view, side]));
 const NAMES = { first: 'First look', set: 'The look you set', photo: 'My photo' };
 
 export class Compare {
   // photo() gives { image, points } of the front photo, or null. onView is told which view is on.
   constructor({ studio, box, el, say, photo, person, onView, onOpen }) {
     Object.assign(this, { studio, box, el, say, photo, person, onView, onOpen });
-    this.on = false; this.looks = {}; this.from = 'first'; this.mode = 'side'; this.split = 50; this.view = 'body'; this.side = 'front';
+    this.on = false; this.looks = {}; this.todo = []; this.from = 'first'; this.mode = 'side'; this.split = 50; this.view = 'body'; this.side = 'front';
     const button = (textContent, onclick) => el('button', { type: 'button', textContent, onclick });
     this.was = el('canvas', { className: 'was' });
     this.divider = el('div', { className: 'divider', tabIndex: 0 }, el('span'));
@@ -44,14 +45,22 @@ export class Compare {
     this.owner = owner;
     this.looks = {}; this.from = 'first';
     clearTimeout(this.later);
-    const wait = () => { this.later = setTimeout(() => (this.studio.lively ? wait() : this.snap()), 1200); };
+    const wait = () => { this.later = setTimeout(() => (this.studio.lively ? wait() : this.snapSome()), 1200); };
+    this.todo = ANGLES.slice();
+    this.keepWaiting = wait;
     wait();
   }
 
-  // The first pictures are taken once the person has been on stage for a moment, or just before the first change.
+  // The first pictures are taken once the person has been on stage for a moment, one at a time so that nothing stutters.
+  snapSome() {
+    Object.assign(this.looks.first ??= {}, this.shoot(this.todo.splice(0, 1)));
+    if (this.todo.length) this.later = setTimeout(() => (this.studio.lively ? this.keepWaiting() : this.snapSome()), 150);
+  }
+
+  // The rest is taken just before the first change.
   snap() {
     clearTimeout(this.later);
-    if (this.owner && !this.looks.first) this.looks.first = this.shoot();
+    if (this.owner && this.todo.length) Object.assign(this.looks.first ??= {}, this.shoot(this.todo.splice(0)));
   }
 
   size() { const c = this.studio.canvas; return { w: c.clientWidth, h: c.clientHeight }; }
@@ -65,14 +74,14 @@ export class Compare {
   }
 
   // Pictures of the present look from every view, all in one go, so nothing of it shows on the stage.
-  shoot() {
+  shoot(angles = ANGLES) {
     const { studio } = this, { camera, controls, renderer, canvas } = studio, { w, h } = this.size();
     const home = { position: camera.position.clone(), target: controls.target.clone(), fov: camera.fov, view: studio.view, margins: { ...studio.margins }, ratio: renderer.getPixelRatio(), detail: renderer.hairDetail };
     let ratio = Math.min(2, Math.max(1.5, devicePixelRatio), Math.sqrt(2.6e6 / Math.max(w * h, 1)));
     const look = {};
     renderer.hairDetail = 1;
     studio.insets({ top: TOP, left: 0 });
-    for (const view of VIEWS) for (const side of Object.keys(SIDES)) {
+    for (const [view, side] of angles) {
       const from = performance.now();
       this.aim(view, side);
       studio.followPerson();

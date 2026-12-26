@@ -29,8 +29,17 @@ Most tattoo designs are icons from [game-icons.net](https://game-icons.net/) by 
 
 The average head, the 170 face shapes and the 48 invented faces come from [GNM Head](https://github.com/google/gnm) by Google, Apache License 2.0, in the browser version of [XR Blocks assets](https://github.com/xrblocks/assets-gnm), Apache License 2.0. The table of matching face points is from gnm-webcam-puppet by Eduardo Alvarado (XR Blocks samples), Apache License 2.0. Changed for this app: carried over to the MakeHuman body and stored smaller.
 
+## Real body shapes
+
+The body shapes, the 12 builds of real people and the natural folds of heavier bodies come from GNM Body (preview v4) by Google, Apache License 2.0. Changed for this app: carried over to the MakeHuman body and stored smaller. The soft shading of the skin (`assets/tex/body_ao.webp`) was computed from that body with [Blender](https://www.blender.org/).
+
+## Face reader
+
+The 624 face points are read by the GNM Landmarks Regressor by Google, Apache License 2.0 (`vendor/litert/face_points.*.bin`, the original file in two parts). `assets/face_points.json` says where they lie on the MakeHuman body.
+
 ## Software
 
 - [three.js](https://threejs.org/), MIT License (`vendor/three/LICENSE`)
 - [MediaPipe](https://ai.google.dev/edge/mediapipe) and its models, by Google, Apache License 2.0 (`vendor/mediapipe/LICENSE`)
+- [LiteRT.js](https://github.com/google-ai-edge/litert) 2.6.0, by Google, Apache License 2.0 (`vendor/litert/LICENSE`). One import path was changed.
 - [libheif](https://github.com/strukturag/libheif) through [libheif-js](https://github.com/catdad-experiments/libheif-js) 1.23.7, unchanged, LGPL 3.0 (`vendor/libheif/LICENSE`). Opens HEIC photos.
