@@ -1,5 +1,5 @@
 // Loads the app's own files. A connection that stalls is dropped and tried again, and a failure says what to do.
-const STALL = 20000, WAITS = [400, 1500];
+const STALL = 20000, TRIES = 5, FIRST = 300, LONGEST = 6000;
 let bytes = 0;
 const watchers = new Set();
 // Calls fn with the number of bytes loaded so far, until the returned function is called.
@@ -10,6 +10,7 @@ class LoadError extends Error {
     super(`${url.pathname.split('/').pop()}: ${why}`);
     this.name = 'LoadError';
     this.again = again; // worth another try
+    this.after = 0; // how long the server asks to wait
     this.friendly = again ? 'A part of the app could not be loaded. If you closed the black 3D Twin window, start it again. Then press Try again.' : 'A part of the app is missing. Start 3D Twin again, or download it again.';
   }
 }
@@ -21,7 +22,11 @@ async function once(url, stall) {
   alive();
   try {
     const r = await fetch(url, { signal: stop.signal });
-    if (!r.ok) throw new LoadError(url, r.status, r.status >= 500);
+    if (!r.ok) {
+      const e = new LoadError(url, r.status, r.status >= 500 || r.status === 429);
+      e.after = Math.min(LONGEST, (+r.headers.get('Retry-After') || 0) * 1000);
+      throw e;
+    }
     const parts = [], reader = r.body.getReader();
     let size = 0;
     for (;;) {
@@ -43,11 +48,20 @@ async function once(url, stall) {
   } finally { clearTimeout(timer); }
 }
 
-export async function loadBytes(url, { stall = STALL, waits = WAITS } = {}) {
+// Each wait may be twice as long as the one before. The random part keeps many pages from asking again at the same moment.
+export const pauseBefore = (n, first = FIRST) => { const most = Math.min(LONGEST, first * 2 ** n); return most / 2 + Math.random() * most / 2; };
+
+const loading = new Map(); // two parts of the app that ask for the same file at the same time share one request
+export function loadBytes(url, options) {
+  const key = String(url);
+  if (!loading.has(key)) loading.set(key, load(new URL(url), options).finally(() => loading.delete(key)));
+  return loading.get(key);
+}
+async function load(url, { stall = STALL, tries = TRIES, first = FIRST } = {}) {
   for (let n = 0; ; n++) {
-    try { return await once(new URL(url), stall); } catch (e) {
-      if (!e.again || n >= waits.length) throw e;
-      await new Promise((ok) => setTimeout(ok, waits[n]));
+    try { return await once(url, stall); } catch (e) {
+      if (!e.again || n >= tries - 1) throw e;
+      await new Promise((ok) => setTimeout(ok, Math.max(e.after, pauseBefore(n, first))));
     }
   }
 }

@@ -1082,6 +1082,14 @@ async function refit() {
 }
 
 let tab = 'Body';
+const heights = {}; // how far each tab was scrolled, so coming back shows the same place
+// One part that breaks says so in its own place. The rest of the app goes on.
+function safely(make, again) {
+  try { return make(); } catch (e) {
+    console.error(e);
+    return [el('p', { role: 'alert', textContent: 'This part could not be shown. The rest of the app still works.' }), el('button', { type: 'button', textContent: 'Try again', onclick: again })];
+  }
+}
 function drawPages() {
   $('tabs').replaceChildren(...Object.keys(PAGES).map((name) => {
     const b = el('button', { type: 'button', id: `tab-${name}`, textContent: name, onclick: () => openTab(name) });
@@ -1144,6 +1152,7 @@ function openTab(name, focus) {
   clearTimeout(typing);
   $('find').value = '';
   const other = tab !== name;
+  if (other && $('pages').hasAttribute('aria-labelledby')) heights[tab] = $('pages').scrollTop; // not while search results are shown
   tab = name;
   for (const b of $('tabs').children) {
     const on = b.textContent === name;
@@ -1151,8 +1160,8 @@ function openTab(name, focus) {
     b.tabIndex = on ? 0 : -1;
     if (on) { $('pages').setAttribute('aria-labelledby', b.id); b.scrollIntoView({ block: 'nearest', inline: 'nearest' }); if (focus) b.focus(); }
   }
-  $('pages').replaceChildren(el('div', { className: other ? 'page come' : 'page' }, ...PAGES[name]()));
-  $('pages').scrollTop = 0;
+  $('pages').replaceChildren(el('div', { className: other ? 'page come' : 'page' }, ...safely(PAGES[name], () => openTab(name))));
+  $('pages').scrollTop = heights[name] ?? 0;
 }
 $('tabs').onkeydown = (e) => {
   const names = Object.keys(PAGES), i = names.indexOf(tab);

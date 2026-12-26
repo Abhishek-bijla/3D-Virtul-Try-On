@@ -11,6 +11,7 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
 import zipfile
 
@@ -53,6 +54,41 @@ class Served(unittest.TestCase):
             return r.status, r.headers, r.read()
         finally:
             c.close()
+
+    def test_too_many_visitors_are_asked_to_come_back(self):
+        held = [socket.create_connection(("127.0.0.1", self.server.server_port), timeout=5) for _ in range(serve.VISITORS)]
+        try:
+            for c in held:  # every place is really taken
+                c.sendall(b"GET /version.json HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                self.assertIn(b"200", c.recv(100))
+            status, headers, _ = self.ask("/app.js")
+            self.assertEqual((status, headers["Retry-After"]), (503, "1"))
+        finally:
+            for c in held:
+                c.close()
+        for _ in range(100):  # the places are given back
+            if self.ask("/app.js")[0] == 200:
+                break
+            time.sleep(0.02)
+        self.assertEqual(self.ask("/app.js")[0], 200)
+        self.assertGreaterEqual(json.loads(self.ask("/healthz")[2])["turned_away"], 1)
+
+    def test_running_answers_finish_when_the_server_stops(self):
+        big = b"x" * 60_000_000
+        write(self.folder, {"assets/big.bin": big})
+        c = socket.create_connection(("127.0.0.1", self.server.server_port), timeout=10)
+        c.sendall(b"GET /assets/big.bin HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        got = len(c.recv(1000))
+        cut = []
+        stop = threading.Thread(target=lambda: cut.append(self.server.finish()))
+        stop.start()
+        self.assertEqual(self.ask("/app.js")[0], 503)  # nobody new
+        while data := c.recv(1 << 20):
+            got += len(data)
+        stop.join()
+        c.close()
+        self.assertEqual(cut, [0])
+        self.assertGreater(got, len(big))
 
     def test_files_and_types(self):
         for path, name, kind in [("/", "index.html", "text/html"), ("/app.js?x=1", "app.js", "text/javascript"), ("/assets/body.bin", "assets/body.bin", "application/octet-stream"), ("/thumbs/a.webp", "thumbs/a.webp", "image/webp")]:

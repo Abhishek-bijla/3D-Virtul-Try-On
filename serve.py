@@ -22,6 +22,7 @@ import pathlib
 import posixpath
 import re
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -53,6 +54,8 @@ REPORT = 4096  # bytes, the largest report of an error that is read
 REPORTS = 30  # a minute, from everybody together
 FACTS = {"kind": re.compile(r"error|promise|handled"), "name": re.compile(r"\w{1,40}"), "at": re.compile(r"[\w.-]{1,60}:\d{1,7}")}
 NEEDED = ("index.html", "app.js", "assets/body.bin", "assets/clothes.bin", "thumbs/pack.bin")
+VISITORS = 64  # connections at the same time; a browser opens up to six
+GOODBYE = 10  # seconds that running answers get when the server stops
 KEEP = 48 << 20  # bytes of compressed copies kept in memory
 log = logging.getLogger("3d-twin")
 
@@ -93,7 +96,7 @@ class Numbers:
 
     def __init__(self):
         self.lock, self.began = threading.Lock(), time.monotonic()
-        self.requests = self.errors = self.page_errors = 0
+        self.requests = self.errors = self.page_errors = self.turned_away = 0
         self.reports = collections.deque(maxlen=REPORTS)
         self.times = collections.deque(maxlen=2000)
 
@@ -117,7 +120,7 @@ class Numbers:
             times = sorted(self.times)
             at = lambda q: round(times[min(len(times) - 1, int(len(times) * q))], 1) if times else None
             return {"status": "ok", "version": version, "uptime_s": round(time.monotonic() - self.began), "requests": self.requests,
-                    "server_errors": self.errors, "page_errors": self.page_errors, "first_byte_ms": {"p50": at(0.5), "p95": at(0.95)}}
+                    "server_errors": self.errors, "page_errors": self.page_errors, "turned_away": self.turned_away, "first_byte_ms": {"p50": at(0.5), "p95": at(0.95)}}
 
 
 class Small:
@@ -142,6 +145,7 @@ class Small:
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # one connection for many files
     server_version, sys_version = "3D-Twin", ""
+    disable_nagle_algorithm = True  # or each small answer waits 40 ms for the one before
     timeout = 30  # seconds without a byte before a connection is dropped
 
     def do_GET(self):
@@ -155,6 +159,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def answer(self, body):
         self.began, self.sent = time.perf_counter(), None
+        self.server.busy.add(self)
         path = urllib.parse.urlsplit(self.path).path
         try:
             if not self.known_host():
@@ -183,6 +188,9 @@ class Handler(BaseHTTPRequestHandler):
             self.server.numbers.note(status, ms)
             if status >= 400 or ms > 1000:
                 event("request", logging.WARNING, method=self.command, path=path[:200], status=status, first_byte_ms=round(ms, 1))
+        self.server.busy.discard(self)
+        if self.server.stopping:
+            self.close_connection = True
 
     # An error in the page (trouble.js). Only the app itself may send one, and only facts of the expected shape are written down.
     def report(self):
@@ -316,9 +324,41 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, folder, staging=False):
         super().__init__(address, Handler)
-        self.staging = staging
+        self.staging, self.stopping = staging, False
+        self.places, self.busy = threading.BoundedSemaphore(VISITORS), set()
         self.folder, self.numbers, self.small, self.version = folder.resolve(), Numbers(), Small(), version_of(folder)
         self.hosts = {"localhost", "127.0.0.1", "::1"} if ipaddress.ip_address(address[0]).is_loopback else {address[0]}
+
+    # With more connections than places, the next one is told to come back instead of slowing everybody down.
+    def process_request(self, request, client_address):
+        if self.stopping or not self.places.acquire(blocking=False):
+            self.numbers.turned_away += 1
+            try:
+                request.settimeout(1)
+                request.sendall(b"HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            except OSError:
+                pass
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.places.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.places.release()
+
+    def finish(self, wait=GOODBYE):
+        """Lets the answers that are under way finish. Returns how many did not."""
+        self.stopping = True
+        end = time.monotonic() + wait
+        while self.busy and time.monotonic() < end:
+            time.sleep(0.02)
+        return len(self.busy)
 
     def handle_error(self, request, client_address):
         if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
@@ -519,13 +559,21 @@ def main(argv=None, here=HERE):
     print(f"3D Twin{' (test copy)' if o.staging else ''} is running at {url}. Close this window to stop it.", flush=True)
     if not o.no_browser:
         webbrowser.open(url)
+    def leave(*_):
+        raise KeyboardInterrupt
+
+    for name in ("SIGTERM", "SIGBREAK"):  # a stop by the system or by closing the window counts like Ctrl+C
+        if hasattr(signal, name) and threading.current_thread() is threading.main_thread():
+            signal.signal(getattr(signal, name), leave)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        server.socket.close()  # nobody new
+        cut = server.finish()
         server.server_close()
-        event("stopped", **{k: v for k, v in server.numbers.report(server.version).items() if k not in ("status", "version")})
+        event("stopped", cut_off=cut, **{k: v for k, v in server.numbers.report(server.version).items() if k not in ("status", "version")})
 
 
 if __name__ == "__main__":

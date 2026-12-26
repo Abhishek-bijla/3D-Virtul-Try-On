@@ -42,7 +42,7 @@ await fs.writeFile(path.join(out, 'index.html'), page);
 
 // For Cloudflare Pages and Netlify. docs/Caddyfile says the same for an own server.
 const { HEADERS } = await import('./headers.mjs');
-await fs.writeFile(path.join(out, '_headers'), `/*\n${Object.entries(HEADERS).map(([k, v]) => `  ${k}: ${v}`).join('\n')}\n/v*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n`);
+await fs.writeFile(path.join(out, '_headers'), `/*\n  Strict-Transport-Security: max-age=31536000\n${Object.entries(HEADERS).map(([k, v]) => `  ${k}: ${v}`).join('\n')}\n/v*\n  ! Cache-Control\n  Cache-Control: public, max-age=31536000, immutable\n`);
 
 let before = 0, after = 0, largest = 0;
 const all = (await fs.readdir(out, { recursive: true, withFileTypes: true })).filter((e) => e.isFile()).map((e) => path.join(e.parentPath, e.name));
