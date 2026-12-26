@@ -186,7 +186,7 @@ test('a person made after a real build stays dressed, and keeps the choice', { t
   assert.deepEqual((await shape())[1], plain);
 });
 
-test('makes a twin from a photo with both face readers', { timeout: 280000 }, async () => {
+test('makes a twin from a photo with both face readers', { timeout: 400000 }, async () => {
   // The photo shows the invented person of this app, so no real face is needed.
   const photo = await page.evaluate(() => {
     const { studio } = window.twin, c = document.querySelector('#stage');
@@ -201,8 +201,10 @@ test('makes a twin from a photo with both face readers', { timeout: 280000 }, as
   await p.check('#consent'); await p.click('#make'); await p.click('.skip'); // the head video
   await p.setInputFiles('#capture input[type=file]', { name: 'front.jpg', mimeType: 'image/jpeg', buffer: Buffer.from(photo, 'base64') });
   await p.click('.use', { timeout: 120000 });
-  for (let i = 0; i < 5; i++) await p.click('.skip');
-  await p.waitForFunction(() => !document.getElementById('studio').hidden, null, { timeout: 200000 });
+  for (let i = 0; i < 4; i++) await p.click('.skip');
+  // The last one starts the work. Without a graphics card that can take a minute, longer than a click is waited for.
+  await p.evaluate(() => { setTimeout(() => document.querySelector('.skip').click()); });
+  await p.waitForFunction(() => !document.getElementById('studio').hidden, null, { timeout: 300000 });
   assert.deepEqual(said.filter((t) => !/odml\.pa\.googleapis/.test(t)), []);
   const face = await p.evaluate(() => { let most = 0; for (const x of window.twin.human.face) most = Math.max(most, Math.abs(x)); return most; });
   assert.ok(face > 0.02 && face < 1.5, `the head changed by ${face}`);
